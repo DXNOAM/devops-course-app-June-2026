@@ -70,13 +70,19 @@ The pipeline:
 6. For builds of the application's `main` branch, commits and pushes it to
    `workloads/qa/flask-aws-monitor/app.yaml` on `DXNOAM/gitops:main`.
 
-`Jenkinsfile.docker` is an alternate pipeline that depends on
-`my-shared-library`; it is not the pipeline described here.
+Both Jenkins scans use `--severity HIGH,CRITICAL --exit-code 1`. If either
+scan reports a `HIGH` or `CRITICAL` finding, the build fails before Jenkins
+pushes the image to Docker Hub or publishes the QA manifest to GitOps.
 
 The GitHub Actions workflow in `.github/workflows/trivy.yaml` also scans
-the repository on pushes, pull requests, and manual runs. That scan uses
-`--severity HIGH,CRITICAL --exit-code 1`. Jenkins uses Trivy's default scan
-options.
+the repository on pushes, pull requests, and manual runs with the same flags.
+
+`Jenkinsfile.docker` is an alternate pipeline. To run it, configure the
+external Jenkins Shared Library `my-shared-library`, which provides the
+`myLibrary` and `codeQuality` steps, and set the job's script path to
+`Jenkinsfile.docker`. The library sources live outside this repository.
+Use `Jenkinsfile` as the script path for the Docker Hub and QA GitOps
+workflow described above.
 
 ### Connect Argo CD to the QA manifest
 

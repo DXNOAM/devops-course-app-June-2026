@@ -30,7 +30,7 @@ podTemplate(containers: [
                 stage('FS Scan') {
                     container('trivy') {
                         echo "Running Trivy File System scan..."
-                        sh "trivy fs ."
+                        sh "trivy fs . --severity HIGH,CRITICAL --exit-code 1"
                     }
                 }
             },
@@ -54,7 +54,7 @@ podTemplate(containers: [
         stage('Image Scan') {
             container('trivy') {
                 echo "Running Trivy Image scan..."
-                sh "trivy image --input image.tar"
+                sh "trivy image --input image.tar --severity HIGH,CRITICAL --exit-code 1"
             }
         } // end image scan
 
