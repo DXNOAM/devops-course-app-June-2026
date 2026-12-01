@@ -15,7 +15,8 @@ locally inside Minikube.
 - `GET /health` - returns `{"status":"ok"}`
 
 The container listens on port `5001` by default and runs as a non-root user.
-The image includes Python and the packages pinned in `requirements.txt`.
+The image uses official Python 3.12 on Alpine 3.24 and installs the packages
+pinned in `requirements.txt`.
 
 Run commands from the project root, which contains `Dockerfile`, `app.py`,
 and `chart`. Manual Helm examples use the release name `flask-monitor`;
@@ -67,7 +68,8 @@ The pipeline uses the Jenkins Git tool named `Default`.
 The pipeline checks the image before publishing it and uses its build tag in the QA manifest.
 
 1. Checks out the repository.
-2. Runs a Trivy filesystem scan in parallel with building the image.
+2. Runs a Trivy filesystem scan in parallel with building the image. Docker
+   checks for a newer base image with `--pull` before each build.
 3. Scans the built image from `image.tar`.
 4. Starts a temporary container from the build-number image and polls the
    Dockerfile health check against `/health` up to 30 times within a one-minute
@@ -164,7 +166,7 @@ Build and tag the image locally, then run the container with port `5001`
 published on the host. Docker removes the stopped container because of `--rm`.
 
 ```bash
-docker build -t flask-aws-monitor:local .
+docker build --pull -t flask-aws-monitor:local .
 docker run --rm -p 5001:5001 flask-aws-monitor:local
 ```
 

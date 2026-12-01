@@ -1,5 +1,5 @@
-# Start from a small image that already includes the Python runtime.
-FROM python:3.12-slim
+# Use the official Python 3.12 image on Alpine to keep the OS package set small.
+FROM python:3.12-alpine3.24
 
 # Disable Python bytecode files, stream logs immediately, and set Gunicorn defaults.
 ENV PYTHONDONTWRITEBYTECODE=1 \
@@ -16,8 +16,8 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Create a dedicated runtime user and group with fixed numeric IDs.
-RUN groupadd --gid 10001 app \
-    && useradd --uid 10001 --gid app --no-create-home --shell /usr/sbin/nologin app
+RUN addgroup -S -g 10001 app \
+    && adduser -S -D -H -u 10001 -G app -s /bin/false app
 
 # Give the application user ownership of the source file.
 COPY --chown=app:app app.py .

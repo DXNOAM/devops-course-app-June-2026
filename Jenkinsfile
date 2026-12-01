@@ -56,7 +56,8 @@ try {
                             sleep 5
 
                             echo "Building docker image..."
-                            sh "docker build -t ${appimage}:${apptag} ."
+                            // Check for upstream base-image security updates before building.
+                            sh "docker build --pull -t ${appimage}:${apptag} ."
                             sh "docker tag ${appimage}:${apptag} ${appimage}:latest"
 
                             echo "Saving image to tarball for scanning..."
