@@ -1,29 +1,38 @@
+{{/* Define the Deployment that runs the Flask application Pods. */ -}}
 apiVersion: apps/v1
 kind: Deployment
+{{- /* Identify this Deployment by its Helm release and chart. */}}
 metadata:
   name: {{ .Release.Name }}
   labels:
     app: {{ .Release.Name }}
     {{- include "flask-aws-monitor.labels" . | nindent 4 }}
 spec:
+  {{- /* Match only the Pods labeled for this release. */}}
   selector:
     matchLabels:
       app: {{ .Release.Name }}
+  {{- /* Set how many copies of the Pod template Kubernetes should run. */}}
   replicas: {{ .Values.replicas }}
   template:
     metadata:
+      {{- /* Change the Pod template when the ConfigMap changes to trigger a rollout. */}}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+      {{- /* Apply the labels used by the Deployment and Service selectors. */}}
       labels:
         app: {{ .Release.Name }}
         {{- include "flask-aws-monitor.labels" . | nindent 8 }}
     spec:
+      {{- /* Run the configured image and fall back to the chart appVersion if no tag is supplied. */}}
       containers:
         - name: {{ .Release.Name }}
           image: "{{ .Values.pod.image }}:{{ .Values.pod.tag | default .Chart.AppVersion }}"
           imagePullPolicy: {{ .Values.pod.pull_policy }}
+          {{- /* Declare the HTTP port that the Service forwards traffic to. */}}
           ports:
             - containerPort: {{ .Values.pod.target_port }}
+          {{- /* Load the Flask port and Gunicorn settings as environment variables. */}}
           envFrom:
             - configMapRef:
                 name: {{ .Release.Name }}-cm

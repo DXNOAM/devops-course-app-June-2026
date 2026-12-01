@@ -1,41 +1,47 @@
-@Library('my-shared-library') _ //[cite: 5]
+// Load the external Jenkins library that supplies the build, analysis, and deployment steps.
+@Library('my-shared-library') _
 
+// Define the alternate declarative pipeline for this application.
 pipeline {
-    agent any //[cite: 5]
+    // Run on any available Jenkins agent.
+    agent any
 
+    // Make the application settings and optional branch override available to every stage.
     environment {
-        APP_NAME = 'my-flask-app' //[cite: 5]
-        APP_ENV = 'production' //[cite: 5]
-        // IF APP_DEBUG is set to 'true' the DEBUG_BRANCH will be used as we might run it using pipeline script without full git repo
-        APP_DEBUG = 'true' //[cite: 5]
-        DEBUG_BRANCH = 'develop' //[cite: 5]
+        APP_NAME = 'my-flask-app'
+        APP_ENV = 'production'
+        // Set APP_DEBUG to true to override the SCM branch with DEBUG_BRANCH.
+        APP_DEBUG = 'true'
+        DEBUG_BRANCH = 'develop'
     }
 
     stages {
-        stage('Build') { //[cite: 5]
+        // Delegate the application build to the shared library.
+        stage('Build') {
             steps {
                 script {
-                    // 
-                    myLibrary.buildApp(env.APP_NAME) //[cite: 5]
+                    myLibrary.buildApp(env.APP_NAME)
                 }
             }
         }
         
-        // Check
-        stage('Parallel Tests') { //[cite: 5]
-            failFast true //[cite: 5]
+        // Run both quality checks concurrently and stop the other branch if one fails.
+        stage('Parallel Tests') {
+            failFast true
             parallel {
-                stage('Unit Tests') { //[cite: 5]
+                // Reserve a stage for unit tests. It currently only writes to the log.
+                stage('Unit Tests') {
                     steps {
-                        echo 'Running Unit Tests...' //[cite: 5]
+                        echo 'Running Unit Tests...'
                     }
                 }
-                stage('Security & Linting') { //[cite: 5]
+                // Run the shared library's SonarQube analysis.
+                stage('Security & Linting') {
                     steps {
                         script {
                             echo 'Running Code Analysis and Security Scans with SonarQube...'
                             
-                            // codeQuality.groovy Shared Library
+                            // Create the SonarQube project for this job before scanning the workspace.
                             codeQuality.sonarCreateProject(env.JOB_NAME)
                             codeQuality.sonarLocalScan()
                         }
@@ -44,24 +50,23 @@ pipeline {
             }
         }
         
-        // Deploy
-        stage('Deploy') { //[cite: 5]
+        // Deploy the version identified by this Jenkins build number.
+        stage('Deploy') {
             steps {
                 script {
-                    // If APP_DEBUG is set to 'true' set env.BRANCH_NAME to DEBUG_BRANCH
-                    env.BRANCH_NAME = env.APP_DEBUG == 'true' ? env.DEBUG_BRANCH : env.BRANCH_NAME //[cite: 5]
-                    // Call the deployApp function with the branch name, app name, and build number
-                    myLibrary.deployApp(env.BRANCH_NAME, env.APP_NAME, env.BUILD_NUMBER) //[cite: 5]
+                    // Select the debug branch when enabled and otherwise keep the SCM branch.
+                    env.BRANCH_NAME = env.APP_DEBUG == 'true' ? env.DEBUG_BRANCH : env.BRANCH_NAME
+                    myLibrary.deployApp(env.BRANCH_NAME, env.APP_NAME, env.BUILD_NUMBER)
                 }
             }
         }
     }
 
-    post { //[cite: 5]
-        always { //[cite: 5]
+    // Run the shared library's cleanup step regardless of the build result.
+    post {
+        always {
             script {
-                // Call the cleanup function
-                myLibrary.cleanup() //[cite: 5]
+                myLibrary.cleanup()
             }
         }
     }

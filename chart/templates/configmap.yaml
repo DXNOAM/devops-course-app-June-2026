@@ -1,9 +1,12 @@
+{{/* Keep Gunicorn runtime settings in a ConfigMap specific to this Helm release. */ -}}
 apiVersion: v1
 kind: ConfigMap
+{{- /* Name the ConfigMap so the Deployment can reference it. */}}
 metadata:
   name: {{ .Release.Name }}-cm
   labels:
     {{- include "flask-aws-monitor.labels" . | nindent 4 }}
+{{- /* Quote numeric values because ConfigMap entries must be strings. */}}
 data:
   PORT: {{ .Values.pod.target_port | quote }}
   GUNICORN_WORKERS: {{ .Values.config.gunicorn_workers | quote }}

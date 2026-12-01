@@ -1,15 +1,19 @@
+{{/* Render this resource only when external HTTP routing is enabled. */}}
 {{- if .Values.ingress.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: Ingress
+{{- /* Give the Ingress the release name and common Helm labels. */}}
 metadata:
   name: {{ .Release.Name }}
   labels:
     {{- include "flask-aws-monitor.labels" . | nindent 4 }}
 spec:
+  {{- /* Select the controller that handles this Ingress. The class and host must be set. */}}
   ingressClassName: {{ required "ingress.class_name is required when ingress is enabled" .Values.ingress.class_name | quote }}
   rules:
     - host: {{ required "ingress.host is required when ingress is enabled" .Values.ingress.host | quote }}
       http:
+        {{- /* Route all paths for this host to the application Service. */}}
         paths:
           - path: /
             pathType: Prefix

@@ -1,21 +1,25 @@
+{{/* Show Helm users the deployed release, image, and verification commands. */ -}}
 The Hello DevOps Flask application has been deployed.
 
 Release: {{ .Release.Name }}
 Image:   {{ .Values.pod.image }}:{{ .Values.pod.tag | default .Chart.AppVersion }}
+{{- /* Wait for Kubernetes to finish rolling out the new Pods. */}}
 
 1. Wait for the Deployment to become ready:
 
    kubectl rollout status deployment/{{ .Release.Name }}
+{{- /* Inspect the Pods selected by the release and their supporting resources. */}}
 
 2. Check the application Pods, Service, and ConfigMap:
 
    kubectl get pods -l app={{ .Release.Name }}
    kubectl get service {{ .Release.Name }}
    kubectl get configmap {{ .Release.Name }}-cm
+{{- /* Choose access instructions based on Ingress and the configured Service type. */}}
 
 3. Access the application:
 
-{{- if .Values.ingress.enabled }}
+{{- if .Values.ingress.enabled }}{{/* Use the configured host when Ingress is enabled. */}}
    Ingress is enabled for this host:
 
    http://{{ .Values.ingress.host }}
@@ -23,7 +27,7 @@ Image:   {{ .Values.pod.image }}:{{ .Values.pod.tag | default .Chart.AppVersion 
    Ensure an Ingress controller is installed, then check its status:
 
    kubectl get ingress {{ .Release.Name }} --watch
-{{- else if eq .Values.service_type "LoadBalancer" }}
+{{- else if eq .Values.service_type "LoadBalancer" }}{{/* Provide Minikube's LoadBalancer setup. */}}
    On Minikube, run this command in a separate terminal:
 
    minikube tunnel
@@ -31,17 +35,18 @@ Image:   {{ .Values.pod.image }}:{{ .Values.pod.tag | default .Chart.AppVersion 
    Then wait for the external IP:
 
    kubectl get service {{ .Release.Name }} --watch
-{{- else if eq .Values.service_type "NodePort" }}
+{{- else if eq .Values.service_type "NodePort" }}{{/* Ask Minikube for the NodePort URL. */}}
    On Minikube, get the service URL:
 
    minikube service {{ .Release.Name }} --url
-{{- else }}
+{{- else }}{{/* Forward the internal ClusterIP Service to the local machine. */}}
    Forward the ClusterIP Service in a separate terminal:
 
    kubectl port-forward service/{{ .Release.Name }} {{ .Values.pod.port }}:{{ .Values.pod.port }}
 
    Open http://127.0.0.1:{{ .Values.pod.port }}/
 {{- end }}
+{{- /* The same health endpoint applies to every access method. */}}
 
 4. Check the health endpoint by appending this path to the application URL:
 

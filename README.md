@@ -4,15 +4,18 @@ A small Flask application served by Gunicorn in Docker. The `chart` Helm
 chart supports images published by Jenkins to Docker Hub and images built
 locally inside Minikube.
 
+- [Run the app with Docker](#run-with-docker)
+- [Set up Jenkins and publish to QA](#jenkins-setup-and-stages)
+- [Deploy a published image with Helm](#deploy-an-image-published-by-jenkins)
+- [Build and deploy a local image in Minikube](#deploy-a-local-image-with-minikube)
+
 ## Endpoints
 
 - `GET /` - displays `Hello DevOps World!`
 - `GET /health` - returns `{"status":"ok"}`
 
-The application listens on port `5001` by default. This guide uses Docker for
-the complete workflow; Python and the packages in `requirements.txt` are
-installed inside the image and do not need to be installed on the host.
-The container runs as a non-root user.
+The container listens on port `5001` by default and runs as a non-root user.
+The image includes Python and the packages pinned in `requirements.txt`.
 
 Run commands from the project root, which contains `Dockerfile`, `app.py`,
 and `chart`. Manual Helm examples use the release name `flask-monitor`;
@@ -24,17 +27,18 @@ Jenkins renders its manifest with the release name `flask-aws-monitor`.
 and also pushes the `latest` tag. The chart defaults to
 `noamyonassi/flask-aws-monitor:latest` with `imagePullPolicy: Always`.
 
-The pipeline passes its exact image repository and build tag to Helm:
+Jenkins renders the chart for the QA namespace with the exact image repository
+and build tag, then writes the rendered manifests to a file.
 
 ```groovy
 sh "helm template ${appname} ./chart --namespace ${qaNamespace} --set-string pod.image=${appimage} --set-string pod.tag=${apptag} > ${manifest}"
 ```
 
 For example, build `42` generates a Deployment using
-`noamyonassi/flask-aws-monitor:42`. On `main`, Jenkins publishes the
-manifest to the GitOps repository for Argo CD to sync to QA.
+`noamyonassi/flask-aws-monitor:42`. Non-PR builds of `main` are eligible to
+publish that manifest for Argo CD to sync to QA.
 
-The image settings for each workflow are:
+Compare which image and pull policy Kubernetes uses in each workflow.
 
 | Setting | Chart default | Jenkins-generated manifest | Local Minikube arguments |
 | --- | --- | --- | --- |
@@ -49,26 +53,36 @@ with the values used by `docker build` and `docker push`.
 
 ### Jenkins setup and stages
 
-Configure a Jenkins Pipeline job to use the repository's `Jenkinsfile`.
-It requires the Jenkins Kubernetes plugin with a configured Kubernetes
-cloud that can start the agent Pod, including its privileged Docker-in-Docker
-container. Add a username/password credential with the ID
-`dockerhub-credentials`; use a Docker Hub username and access token with
-permission to push to `noamyonassi/flask-aws-monitor`.
+Configure a Jenkins Pipeline job with **Pipeline script from SCM**, select the
+application repository, and set the script path to `Jenkinsfile`. The Jenkins
+Kubernetes plugin needs a configured cloud that can start the agent Pod with
+its privileged Docker-in-Docker container. Add the username/password credential
+`dockerhub-credentials` with a Docker Hub username and an access token that can
+push to `noamyonassi/flask-aws-monitor`.
 
 Add a separate username/password credential named `gitops-credentials`,
 using a GitHub username and a token with write access to `DXNOAM/gitops`.
 The pipeline uses the Jenkins Git tool named `Default`.
 
-The pipeline:
+The pipeline checks the image before publishing it and uses its build tag in the QA manifest.
 
 1. Checks out the repository.
 2. Runs a Trivy filesystem scan in parallel with building the image.
 3. Scans the built image from `image.tar`.
-4. Pushes the build-number tag and `latest` to Docker Hub.
-5. Renders `flask-aws-monitor.yaml` using the same build-number tag.
-6. For builds of the application's `main` branch, commits and pushes it to
-   `workloads/qa/flask-aws-monitor/app.yaml` on `DXNOAM/gitops:main`.
+4. Starts a temporary container from the build-number image and polls the
+   Dockerfile health check against `/health` up to 30 times within a one-minute
+   timeout. A startup or health check failure stops publication. The
+   shell's exit handler logs diagnostics on failure and attempts to remove the
+   temporary container.
+5. Pushes the build-number tag and `latest` to Docker Hub.
+6. Renders `flask-aws-monitor.yaml` using the same build-number tag.
+7. For non-PR builds of the application's `main` branch, commits and pushes
+   the manifest to `workloads/qa/flask-aws-monitor/app.yaml` on
+   `DXNOAM/gitops:main`. Jenkins skips the commit if QA already has a newer
+   build or the rendered manifest matches the published file.
+
+The Docker Hub stage can publish both image tags from any branch. The `main`
+branch and pull request checks apply to the GitOps publication stage.
 
 Both Jenkins scans use `--severity HIGH,CRITICAL --exit-code 1`. If either
 scan reports a `HIGH` or `CRITICAL` finding, the build fails before Jenkins
@@ -80,35 +94,65 @@ the repository on pushes, pull requests, and manual runs with the same flags.
 `Jenkinsfile.docker` is an alternate pipeline. To run it, configure the
 external Jenkins Shared Library `my-shared-library`, which provides the
 `myLibrary` and `codeQuality` steps, and set the job's script path to
-`Jenkinsfile.docker`. The library sources live outside this repository.
-Use `Jenkinsfile` as the script path for the Docker Hub and QA GitOps
-workflow described above.
+`Jenkinsfile.docker`. The library sources live outside this repository. The
+alternate pipeline currently logs a placeholder in its unit test stage and
+passes `develop` to its deployment step when `APP_DEBUG` is enabled.
+
+### Slack build notifications
+
+Install the [Jenkins Slack Notification plugin](https://plugins.jenkins.io/slack/).
+Under **Manage Jenkins → System → Slack**, configure the workspace, select a
+**Secret text** credential containing the Slack bot token, enable **Custom
+Slack app bot user**, and set the default channel. Invite the bot to that
+channel and use **Test Connection** to verify the Jenkins configuration.
+
+On completion or failure, the pipeline sends the build result and a link to
+the Jenkins run through `slackSend`. Jenkins handles interrupted runs directly.
+Slack delivery errors appear in the Jenkins log and leave the build result intact.
 
 ### Connect Argo CD to the QA manifest
 
-Run a successful Jenkins build of `main` first to create the manifest in
-the GitOps repository. Then apply the updated `systems-qa` ApplicationSet
-from that repository, or sync the Argo CD application that manages it.
-The ApplicationSet must use `DXNOAM/gitops:main` and the path
-`workloads/qa/flask-aws-monitor` for the Flask application.
+Install Argo CD with its ApplicationSet controller in the `argocd` namespace
+and grant it read access to the GitOps repository. The `default` AppProject
+must allow that source and the `flask-aws-monitor-qa` destination namespace.
+Make sure a successful non-PR Jenkins build of `main` has published
+`workloads/qa/flask-aws-monitor/app.yaml` to `DXNOAM/gitops:main`.
 
-Argo CD automatically syncs `flask-aws-monitor-qa` into the namespace of
-the same name. Verify that it is `Synced` and `Healthy` and that the
-Deployment uses the build tag from the Jenkins log:
+The [GitOps ApplicationSet](https://github.com/DXNOAM/gitops/blob/main/applicationsets/qa-applicationset.yaml)
+defines that path as the source for `flask-aws-monitor-qa`. If Argo CD manages
+the ApplicationSet through a parent Application, sync that parent. For a
+direct installation, select the QA cluster context and apply the ApplicationSet
+from the root of the GitOps checkout.
 
 ```bash
+kubectl config current-context
+kubectl apply -f applicationsets/qa-applicationset.yaml
+```
+
+The ApplicationSet enables automatic sync and creates the destination namespace
+on demand. Verify that the Application is `Synced` and `Healthy`, then compare
+the deployed image with the build tag Jenkins published to GitOps.
+
+```bash
+kubectl -n argocd get application flask-aws-monitor-qa
 kubectl -n flask-aws-monitor-qa get deployment flask-aws-monitor -o 'custom-columns=IMAGE:.spec.template.spec.containers[0].image'
 ```
 
 ## Prerequisites
 
-Install Docker for your operating system and ensure the Docker daemon is
-running. For Kubernetes deployment, also install `kubectl` and Helm. Install
-Minikube if you want to run a local Kubernetes cluster.
+- **Docker or Minikube workflow.** Install Docker and start the daemon. On
+  Windows, use Docker Desktop with Linux containers. Install Minikube for a
+  local Kubernetes cluster.
+- **Manual Kubernetes deployment.** Install `kubectl` and Helm and configure
+  access to the target cluster. Helm and `kubectl` use the active context's
+  namespace when no namespace is specified. If you choose a different
+  namespace, use `--namespace` consistently for install, verification,
+  upgrades, and rollback.
+- **HTTP checks.** The examples use `curl`. On Windows PowerShell, use
+  `curl.exe` if `curl` resolves to `Invoke-WebRequest`.
 
-On Windows, Docker Desktop must be running with Linux containers enabled.
-
-Verify Docker before continuing:
+For the Docker and Minikube workflows, check that the client can reach the
+Docker daemon. Look for both `Client` and `Server` in the output.
 
 ```bash
 docker version
@@ -116,30 +160,34 @@ docker version
 
 ## Run with Docker
 
+Build and tag the image locally, then run the container with port `5001`
+published on the host. Docker removes the stopped container because of `--rm`.
+
 ```bash
 docker build -t flask-aws-monitor:local .
 docker run --rm -p 5001:5001 flask-aws-monitor:local
 ```
 
-Keep that terminal open and browse to <http://localhost:5001>, or test the
-container from another terminal:
+Keep the container running and browse to <http://localhost:5001>. From a second
+terminal, check the homepage and the JSON health response through the published port.
 
 ```bash
-curl http://localhost:5001
-curl http://localhost:5001/health
+curl -fsS http://localhost:5001
+curl -fsS http://localhost:5001/health
 ```
 
-On Windows PowerShell, use `curl.exe` if `curl` resolves to
-`Invoke-WebRequest`.
+The health check returns `{"status":"ok"}`.
 
 ## Deploy an image published by Jenkins
 
 Use this workflow after a Jenkins build has successfully pushed its image.
-For a local cluster, first complete step 1 of the Minikube section below.
-For another Kubernetes cluster, configure `kubectl` access to that cluster.
+For Minikube, [start and select the local cluster](#1-start-and-verify-minikube).
+For an existing cluster, select its `kubectl` context. This procedure creates
+a manual Helm release named `flask-monitor`.
 
-Replace `42` in both commands below with the Jenkins build number to deploy.
-Check the current context before installing:
+Replace `42` in both Helm commands that set `pod.tag` with the Jenkins build
+number to deploy. Check the target cluster, lint the chart, preview the
+manifests, and apply the release while waiting for it to become ready.
 
 ```bash
 kubectl config current-context
@@ -149,12 +197,17 @@ helm upgrade --install flask-monitor ./chart --reset-values --set-string pod.ima
 ```
 
 The rendered Deployment and installed release should use
-`noamyonassi/flask-aws-monitor:42`. Verify the installed image with:
+`noamyonassi/flask-aws-monitor:42`. Read the installed image and pull policy
+from the Deployment and check whether the rollout completed.
 
 ```bash
 kubectl get deployment flask-monitor -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image,PULL_POLICY:.spec.template.spec.containers[0].imagePullPolicy'
 kubectl rollout status deployment/flask-monitor
 ```
+
+Then [forward the Service and check `/health`](#5-access-the-application-using-clusterip)
+to verify that the application responds over HTTP. Rollout status reports the
+Kubernetes Deployment state.
 
 The initial install commands in this guide use `--reset-values` to select
 the chart defaults plus the explicit overrides. On an existing release,
@@ -169,6 +222,9 @@ Minikube, `kubectl`, and Helm are installed before continuing.
 
 ### 1. Start and verify Minikube
 
+Check the Docker daemon, start Minikube with the Docker driver, and select
+its `kubectl` context. List the nodes to check the cluster's readiness.
+
 ```bash
 docker info
 minikube start --driver=docker
@@ -182,18 +238,25 @@ required when using Minikube to deploy an image published by Jenkins.
 
 ### 2. Build the image inside Minikube
 
+Build the image in Minikube's container runtime and list the images visible
+to the cluster. For a multi-node profile, add `--all` to `minikube image build`
+so the image is available on every node.
+
 ```bash
 minikube image build -t flask-aws-monitor:local .
 minikube image ls
 ```
 
-Expected image:
+The image list should include this local repository and tag.
 
 ```text
 docker.io/library/flask-aws-monitor:local
 ```
 
 ### 3. Validate and install the Helm chart
+
+Lint and render the chart with the local image settings. Install or update
+the release with the same settings and wait for Kubernetes to report readiness.
 
 ```bash
 helm lint ./chart --set-string pod.image=flask-aws-monitor --set-string pod.tag=local --set pod.pull_policy=IfNotPresent
@@ -202,8 +265,7 @@ helm template flask-monitor ./chart --set-string pod.image=flask-aws-monitor --s
 helm upgrade --install flask-monitor ./chart --reset-values --set-string pod.image=flask-aws-monitor --set-string pod.tag=local --set pod.pull_policy=IfNotPresent --wait --timeout 5m
 ```
 
-The informational message `Chart.yaml: icon is recommended` from `helm lint`
-is not an error.
+Helm may print `Chart.yaml: icon is recommended` as an informational message.
 
 These arguments select `flask-aws-monitor:local` with
 `imagePullPolicy: IfNotPresent`, so Kubernetes can use the image built inside
@@ -211,6 +273,9 @@ Minikube without pulling it from Docker Hub. Without the image overrides,
 the chart uses the published `noamyonassi/flask-aws-monitor:latest` image.
 
 ### 4. Verify the Deployment
+
+Check the Deployment's image and pull policy, list the Pods and ConfigMap,
+and confirm that the rollout finished.
 
 ```bash
 kubectl get deployment flask-monitor -o 'custom-columns=NAME:.metadata.name,IMAGE:.spec.template.spec.containers[0].image,PULL_POLICY:.spec.template.spec.containers[0].imagePullPolicy'
@@ -220,7 +285,8 @@ kubectl get configmap flask-monitor-cm
 kubectl rollout status deployment/flask-monitor
 ```
 
-The expected image configuration is:
+The Deployment should show the local image and a policy that allows Kubernetes
+to use its cached copy.
 
 ```text
 NAME            IMAGE                     PULL_POLICY
@@ -229,90 +295,104 @@ flask-monitor   flask-aws-monitor:local   IfNotPresent
 
 ### 5. Access the application using ClusterIP
 
+Forward host port `5001` to port `5001` on the Service. If that port is already
+in use, change the local side to `5002:5001` and use port `5002` in the URL.
+
 ```bash
 kubectl port-forward service/flask-monitor 5001:5001
 ```
 
-Keep that terminal open and browse to <http://localhost:5001>.
+Keep the port-forward terminal open. In another terminal, check that `/health`
+returns `{"status":"ok"}`. The homepage is available at <http://127.0.0.1:5001>.
+
+```bash
+curl -fsS http://127.0.0.1:5001/health
+```
 
 ### 6. Optional: expose the application with a LoadBalancer
 
 A `LoadBalancer` Service keeps its internal `ClusterIP` access and also adds an
 external address. Update the installed release while preserving its image
-and other settings:
+and other settings.
 
 ```bash
 helm upgrade flask-monitor ./chart --reuse-values --set service_type=LoadBalancer
 ```
 
-Run the Minikube tunnel in a separate terminal and keep it open:
+Run the Minikube tunnel in a separate terminal so the host can reach the
+Service's external address.
 
 ```bash
 minikube tunnel
 ```
 
 Enter your administrator password if requested. In another terminal, wait for
-the external address:
+Kubernetes to assign the external address by watching the Service.
 
 ```bash
 kubectl get service flask-monitor --watch
 ```
 
 When the `EXTERNAL-IP` column is no longer `<pending>`, press `Ctrl+C` to stop
-watching. Replace `YOUR_EXTERNAL_IP` below with the displayed address:
+watching. Replace `YOUR_EXTERNAL_IP` with the displayed address to test
+`/health` through the LoadBalancer.
 
 ```bash
-curl http://YOUR_EXTERNAL_IP:5001/health
+curl -fsS http://YOUR_EXTERNAL_IP:5001/health
 ```
 
 Open `http://YOUR_EXTERNAL_IP:5001` in a browser.
 
 If `EXTERNAL-IP` remains `<pending>`, confirm that `minikube tunnel` is still
 running. Stop a failed tunnel with `Ctrl+C`, then restart it with diagnostic
-output:
+output to investigate address assignment.
 
 ```bash
 minikube tunnel --cleanup --alsologtostderr -v=4
 ```
 
-The tunnel must remain running while the external address is in use.
+Keep the tunnel running while using the external address.
+[Minikube access guide](https://minikube.sigs.k8s.io/docs/handbook/accessing/)
 
 ### 7. Optional: expose the application with Ingress
 
-An Ingress controller is required. For Minikube, enable its Ingress addon:
+On Minikube 1.39 or later, enable the Traefik add-on and confirm that the
+`traefik` IngressClass is available. If you already use the legacy `ingress`
+add-on, follow the migration steps first. The upstream Ingress NGINX
+controller used by that add-on has been retired.
+[Traefik add-on guide](https://minikube.sigs.k8s.io/docs/handbook/addons/traefik/)
+[Kubernetes retirement announcement](https://kubernetes.io/blog/2025/11/11/ingress-nginx-retirement/)
 
 ```bash
-minikube addons enable ingress
+minikube addons enable traefik
+kubectl get ingressclass traefik
 ```
 
-Enable the chart's Ingress resource on the installed release:
+Enable the chart's Ingress with the Traefik class and keep the other release values.
 
 ```bash
-helm upgrade flask-monitor ./chart --reuse-values --set ingress.enabled=true
+helm upgrade flask-monitor ./chart --reuse-values --set ingress.enabled=true --set-string ingress.class_name=traefik
 ```
 
-Wait for the Ingress to become ready:
+Check the Ingress host and forward the Traefik HTTP Service to a local port.
+This works without direct access to the Minikube node IP.
 
 ```bash
-kubectl get ingress flask-monitor --watch
+kubectl get ingress flask-monitor
+kubectl -n kube-system port-forward service/traefik 8080:80
 ```
 
-Ingress access depends on the Minikube driver and operating system. With
-the Docker driver on Windows or macOS, the Minikube node IP is not directly
-reachable from the host; use the ClusterIP port-forward above for local
-access. See the [Minikube networking guide](https://minikube.sigs.k8s.io/docs/handbook/accessing/)
-for driver-specific access details.
+With the port-forward running, send the configured `Host` header from another
+terminal and check for `{"status":"ok"}`. For another cluster, use the class
+and address provided by its Ingress controller.
 
-On a host where the node IP is reachable, get it with `minikube ip`, then
-map that IP to `flask-monitor.local` in the system hosts file. The hosts
-file is usually `/etc/hosts` on Linux and macOS, and
-`C:\Windows\System32\drivers\etc\hosts` on Windows. Open
-<http://flask-monitor.local> after the hostname resolves to the Ingress
-address. Stop the watch command with `Ctrl+C` when finished.
+```bash
+curl -fsS -H 'Host: flask-monitor.local' http://127.0.0.1:8080/health
+```
 
 ## Helm configuration
 
-The main chart settings are:
+The table shows the default values and which part of the release they control.
 
 | Value | Default | Purpose |
 | --- | --- | --- |
@@ -326,10 +406,10 @@ The main chart settings are:
 | `config.gunicorn_workers` | `2` | Gunicorn worker processes |
 | `config.gunicorn_threads` | `4` | Threads per worker |
 | `ingress.enabled` | `false` | Whether to create an Ingress |
-| `ingress.class_name` | `nginx` | Ingress controller class |
+| `ingress.class_name` | `nginx` | Class provided by the installed Ingress controller. The Minikube example sets `traefik`. |
 | `ingress.host` | `flask-monitor.local` | Ingress hostname |
 
-Inspect the values saved for the installed release:
+Read the installed release's effective values, including chart defaults.
 
 ```bash
 helm get values flask-monitor --all
@@ -342,7 +422,8 @@ override behavior.
 
 The `flask-monitor-cm` ConfigMap supplies `PORT`, `GUNICORN_WORKERS`, and
 `GUNICORN_THREADS` to the container. To update the Gunicorn configuration
-while preserving the current image, Service, and Ingress settings:
+while preserving the current image, Service, and Ingress settings, set only
+the worker and thread counts.
 
 ```bash
 helm upgrade flask-monitor ./chart --reuse-values --set config.gunicorn_workers=3 --set config.gunicorn_threads=4
@@ -355,7 +436,8 @@ so Kubernetes creates replacement Pods with the updated environment variables.
 
 ### Published Jenkins image
 
-Run Jenkins again, then replace `43` below with the new build number:
+Run Jenkins again and replace `43` with the new build number to select the
+published image. Check the rollout after applying the upgrade.
 
 ```bash
 helm upgrade flask-monitor ./chart --reuse-values --set-string pod.image=noamyonassi/flask-aws-monitor --set-string pod.tag=43 --set pod.pull_policy=Always --wait --timeout 5m
@@ -368,20 +450,20 @@ use the Jenkins build-number tag to select a specific version.
 
 ### Local Minikube image
 
-After changing `app.py` or the Dockerfile, rebuild the image and restart the
-Deployment. These commands assume the release already uses
-`flask-aws-monitor:local` with `imagePullPolicy: IfNotPresent`, as configured
-in the local Minikube install command above:
+After changing the application, build a new tag in Minikube and upgrade the
+existing local Helm release. Changing the tag triggers a rollout and lets you
+keep the previous image for rollback. Use a distinct tag for each build.
 
 ```bash
-minikube image build -t flask-aws-monitor:local .
-kubectl rollout restart deployment/flask-monitor
+minikube image build -t flask-aws-monitor:local-2 .
+helm upgrade flask-monitor ./chart --reuse-values --set-string pod.image=flask-aws-monitor --set-string pod.tag=local-2 --set pod.pull_policy=IfNotPresent --wait --timeout 5m
 kubectl rollout status deployment/flask-monitor
 ```
 
 ## Troubleshooting
 
-If Kubernetes is unreachable:
+If Kubernetes is unreachable, check Docker, refresh the Minikube context,
+and list the nodes to confirm that `kubectl` can reach the cluster.
 
 ```bash
 docker info
@@ -391,7 +473,8 @@ kubectl config use-context minikube
 kubectl get nodes
 ```
 
-If a Pod shows `ImagePullBackOff`, compare the available and configured images:
+If a Pod shows `ImagePullBackOff`, compare the available and configured images
+and read the Pod events for the pull error.
 
 ```bash
 minikube image ls
@@ -401,26 +484,30 @@ kubectl describe pods -l app=flask-monitor
 
 For the local workflow, confirm that `flask-aws-monitor:local` was built
 inside Minikube and that the release uses that image with
-`imagePullPolicy: IfNotPresent`. Use the local Minikube install command above
-to set all three image values. For the Jenkins workflow, confirm that the
+`imagePullPolicy: IfNotPresent`. If you changed the tag, compare it with
+`minikube image ls`. The [local Helm install example](#3-validate-and-install-the-helm-chart)
+sets all three image values. For the Jenkins workflow, confirm that the
 selected build tag was pushed successfully to
 `noamyonassi/flask-aws-monitor` and that the cluster can pull it.
 
-If a Pod shows `CrashLoopBackOff`, inspect its events and previous logs:
+If a Pod shows `CrashLoopBackOff`, find its name and use it in place of
+`POD_NAME`. Read the events and previous container logs. For a container with
+no previous instance, run the logs command without `--previous`.
 
 ```bash
-kubectl describe pods -l app=flask-monitor
-kubectl logs -l app=flask-monitor --all-containers=true --prefix --previous --tail=100
+kubectl get pods -l app=flask-monitor
+kubectl describe pod POD_NAME
+kubectl logs POD_NAME --previous --tail=100
 ```
 
 ## Rollback
 
-Choose a previous revision from `helm history`, then replace `REVISION`
-with that number:
+For a manual Helm release, select its original cluster and namespace. Choose
+a previous revision from `helm history` and replace `REVISION` with its number.
 
 ```bash
 helm history flask-monitor
-helm rollback flask-monitor REVISION
+helm rollback flask-monitor REVISION --wait --timeout 5m
 kubectl rollout status deployment/flask-monitor
 ```
 
@@ -431,3 +518,6 @@ Minikube image store so replacement Pods can start with that version.
 When a tag such as `local` or `latest` is reused for different builds, Helm
 cannot restore its previous image contents. Use distinct version tags when
 you need to roll back the application image.
+
+For Argo CD–managed QA, restore the desired image tag in the GitOps manifest so
+Argo CD syncs the rollback from Git.

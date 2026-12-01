@@ -1,19 +1,24 @@
-# service_type should be NodePort, ClusterIP, or LoadBalancer.
+# ClusterIP keeps the Service inside the cluster. NodePort and LoadBalancer expose it externally.
 service_type: ClusterIP
+# Keep two application Pods running by default.
 replicas: 2
 
+# Select the registry image and how Kubernetes pulls it.
 pod:
   image: noamyonassi/flask-aws-monitor
   # Jenkins overrides this with the BUILD_NUMBER tag pushed by the pipeline.
   tag: "latest"
   pull_policy: Always
+  # Forward traffic from the Service port to the port Gunicorn listens on.
   target_port: 5001
   port: 5001
 
+# Set the number of Gunicorn processes and the worker threads in each process.
 config:
   gunicorn_workers: 2
   gunicorn_threads: 4
 
+# Enable host-based HTTP routing when an Ingress controller is available.
 ingress:
   enabled: false
   class_name: nginx

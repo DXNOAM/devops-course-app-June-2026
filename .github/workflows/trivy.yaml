@@ -1,23 +1,29 @@
 name: trivy-scan
 
+# Scan on code changes and allow maintainers to start a scan manually.
 on:
   push:
   pull_request:
   workflow_dispatch:
 
 jobs:
+  # Use a fresh Linux runner to scan the repository.
   scan:
     runs-on: ubuntu-latest
 
     steps:
+      # Put the repository files in the runner's workspace.
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # Install the Trivy CLI for later shell steps.
       - name: Install Trivy CLI
         uses: aquasecurity/setup-trivy@v0.3.1
 
+      # Record the scanner version in the workflow log.
       - name: Print Trivy version
         run: trivy --version
 
+      # Fail the workflow on high or critical findings.
       - name: Scan repository filesystem
         run: trivy fs . --severity HIGH,CRITICAL --exit-code 1

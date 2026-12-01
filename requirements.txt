@@ -1,2 +1,5 @@
+# Handle URL routing and HTTP responses in the application.
 Flask==3.1.2
+
+# Serve the Flask application in the production container.
 gunicorn==23.0.0
