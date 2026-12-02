@@ -79,7 +79,7 @@ The pipeline checks the image before publishing it and uses its build tag in the
 5. Pushes the build-number tag and `latest` to Docker Hub.
 6. Renders `flask-aws-monitor.yaml` using the same build-number tag.
 7. For non-PR builds of the application's `main` branch, commits and pushes
-   the manifest to `workloads/qa/flask-aws-monitor/app.yaml` on
+   the manifest to `systems/team-a/qa/app1.yaml` on
    `DXNOAM/gitops:main`. Jenkins skips the commit if QA already has a newer
    build or the rendered manifest matches the published file.
 
@@ -116,12 +116,12 @@ Slack delivery errors appear in the Jenkins log and leave the build result intac
 
 Install Argo CD with its ApplicationSet controller in the `argocd` namespace
 and grant it read access to the GitOps repository. The `default` AppProject
-must allow that source and the `flask-aws-monitor-qa` destination namespace.
+must allow that source and the `team-a` destination namespace.
 Make sure a successful non-PR Jenkins build of `main` has published
-`workloads/qa/flask-aws-monitor/app.yaml` to `DXNOAM/gitops:main`.
+`systems/team-a/qa/app1.yaml` to `DXNOAM/gitops:main`.
 
 The [GitOps ApplicationSet](https://github.com/DXNOAM/gitops/blob/main/applicationsets/qa-applicationset.yaml)
-defines that path as the source for `flask-aws-monitor-qa`. If Argo CD manages
+defines that path as the source for `team-a-qa-app1`. If Argo CD manages
 the ApplicationSet through a parent Application, sync that parent. For a
 direct installation, select the QA cluster context and apply the ApplicationSet
 from the root of the GitOps checkout.
@@ -136,8 +136,8 @@ on demand. Verify that the Application is `Synced` and `Healthy`, then compare
 the deployed image with the build tag Jenkins published to GitOps.
 
 ```bash
-kubectl -n argocd get application flask-aws-monitor-qa
-kubectl -n flask-aws-monitor-qa get deployment flask-aws-monitor -o 'custom-columns=IMAGE:.spec.template.spec.containers[0].image'
+kubectl -n argocd get application team-a-qa-app1
+kubectl -n team-a get deployment flask-aws-monitor -o 'custom-columns=IMAGE:.spec.template.spec.containers[0].image'
 ```
 
 ## Prerequisites

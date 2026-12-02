@@ -5,11 +5,11 @@ def appimage = "${repo}/${appname}"
 def apptag = "${env.BUILD_NUMBER}"
 
 // Define the QA manifest output and where Argo CD reads it from GitOps.
-def qaNamespace = "${appname}-qa"
+def qaNamespace = 'team-a'
 def manifest = "${appname}.yaml"
 def gitopsRepo = 'https://github.com/DXNOAM/gitops.git'
 def gitopsBranch = 'main'
-def gitopsManifest = "workloads/qa/${appname}/app.yaml"
+def gitopsManifest = "systems/team-a/qa/app1.yaml"
 
 // Record the source branch at checkout and the build result for Slack.
 def sourceBranch
