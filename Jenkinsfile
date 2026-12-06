@@ -4,16 +4,18 @@ def repo = "noamyonassi"
 def appimage = "${repo}/${appname}"
 def apptag = "${env.BUILD_NUMBER}"
 
-// Define the QA manifest output and where Argo CD reads it from GitOps.
+// Set the namespace and workspace file used by the Helm render.
 def qaNamespace = 'team-a'
 def manifest = "${appname}.yaml"
+// Publish the generated Flask manifest to the GitOps repository that Argo CD reads.
 def gitopsRepo = 'https://github.com/DXNOAM/gitops.git'
 def gitopsBranch = 'main'
-def gitopsManifest = "systems/team-a/qa/app1.yaml"
+def gitopsManifest = "systems/${qaNamespace}/qa/${appname}.yaml"
 
-// Record the source branch at checkout and the build result for Slack.
+// Record the checked-out branch to decide whether Jenkins can publish to QA.
 def sourceBranch
 
+// Keep the build result available for the Slack notification outside the agent.
 def buildStatus
 
 // Keep the notification handling outside the agent so provisioning failures can be reported.
@@ -56,8 +58,8 @@ try {
                             sleep 5
 
                             echo "Building docker image..."
-                            // Check for upstream base-image security updates before building.
-                            sh "docker build --pull -t ${appimage}:${apptag} ."
+                            // Refresh the base image and rerun Alpine package upgrades on every build.
+                            sh "docker build --pull --no-cache -t ${appimage}:${apptag} ."
                             sh "docker tag ${appimage}:${apptag} ${appimage}:latest"
 
                             echo "Saving image to tarball for scanning..."
@@ -177,34 +179,56 @@ try {
                                 git -c http.sslVerify=true clone --depth 1 --branch "$GITOPS_BRANCH" --single-branch "$GITOPS_REPO" "$gitops_dir"
                                 target="$gitops_dir/$GITOPS_MANIFEST"
 
-                                # Leave QA on the newer image if this build finished out of order.
-                                if [ -f "$target" ]; then
-                                    published_image=$(awk '$1 == "image:" { gsub(/"/, "", $2); print $2; exit }' "$target")
-                                    published_tag=${published_image#"$BUILD_IMAGE:"}
-                                    case "$published_tag" in
-                                        # Compare tags only when the existing image has a numeric build tag.
-                                        ''|*[!0-9]*) ;;
-                                        *)
-                                            if [ "$BUILD_IMAGE_TAG" -lt "$published_tag" ]; then
-                                                echo "QA already has newer build $published_tag; skipping build $BUILD_IMAGE_TAG."
-                                                exit 0
-                                            fi
-                                            ;;
-                                    esac
-                                fi
+                                for attempt in 1 2 3; do
+                                    base_head=$(git -C "$gitops_dir" rev-parse HEAD)
 
-                                # Stage only the QA manifest and skip an empty commit.
-                                mkdir -p "$(dirname "$target")"
-                                cp "$RENDERED_MANIFEST" "$target"
-                                git -C "$gitops_dir" add -- "$GITOPS_MANIFEST"
-                                if git -C "$gitops_dir" diff --cached --quiet -- "$GITOPS_MANIFEST"; then
-                                    echo "QA manifest already matches build $BUILD_IMAGE_TAG."
-                                    exit 0
-                                fi
+                                    # Leave QA on the newer image if this build finished out of order.
+                                    if [ -f "$target" ]; then
+                                        published_image=$(awk '$1 == "image:" { gsub(/"/, "", $2); print $2; exit }' "$target")
+                                        published_tag=${published_image#"$BUILD_IMAGE:"}
+                                        case "$published_tag" in
+                                            # Compare tags only when the existing image has a numeric build tag.
+                                            ''|*[!0-9]*) ;;
+                                            *)
+                                                if [ "$BUILD_IMAGE_TAG" -lt "$published_tag" ]; then
+                                                    echo "QA already has newer build $published_tag; skipping build $BUILD_IMAGE_TAG."
+                                                    exit 0
+                                                fi
+                                                ;;
+                                        esac
+                                    fi
 
-                                # Commit and push the changed manifest for Argo CD to pick up.
-                                git -C "$gitops_dir" -c user.name=Jenkins -c user.email=jenkins@users.noreply.github.com commit -m "Deploy $BUILD_IMAGE:$BUILD_IMAGE_TAG to QA"
-                                git -C "$gitops_dir" -c http.sslVerify=true push origin "HEAD:refs/heads/$GITOPS_BRANCH"
+                                    # Stage only the QA manifest and skip an empty commit.
+                                    mkdir -p "$(dirname "$target")"
+                                    cp "$RENDERED_MANIFEST" "$target"
+                                    git -C "$gitops_dir" add -- "$GITOPS_MANIFEST"
+                                    if git -C "$gitops_dir" diff --cached --quiet -- "$GITOPS_MANIFEST"; then
+                                        echo "QA manifest already matches build $BUILD_IMAGE_TAG."
+                                        exit 0
+                                    fi
+
+                                    # Commit and push the changed manifest for Argo CD to pick up.
+                                    git -C "$gitops_dir" -c user.name=Jenkins -c user.email=jenkins@users.noreply.github.com commit -m "Deploy $BUILD_IMAGE:$BUILD_IMAGE_TAG to QA"
+                                    if git -C "$gitops_dir" -c http.sslVerify=true push origin "HEAD:refs/heads/$GITOPS_BRANCH"; then
+                                        exit 0
+                                    else
+                                        push_status=$?
+                                    fi
+
+                                    # A concurrent push can move the remote branch ahead of the commit we used.
+                                    if [ "$attempt" -eq 3 ] || ! git -C "$gitops_dir" -c http.sslVerify=true fetch origin "$GITOPS_BRANCH"; then
+                                        exit "$push_status"
+                                    fi
+                                    latest_head=$(git -C "$gitops_dir" rev-parse FETCH_HEAD)
+                                    if [ "$latest_head" = "$base_head" ] ||
+                                       ! git -C "$gitops_dir" merge-base --is-ancestor "$base_head" "$latest_head"; then
+                                        exit "$push_status"
+                                    fi
+
+                                    # Retry from the new head in this temporary clone and check the live image tag again.
+                                    echo "GitOps branch advanced during publication; retrying with the latest manifest."
+                                    git -C "$gitops_dir" reset --hard "$latest_head"
+                                done
                             '''
                         }
                     }

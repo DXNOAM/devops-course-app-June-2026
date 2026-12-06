@@ -1,6 +1,9 @@
 # Use the official Python 3.12 image on Alpine to keep the OS package set small.
 FROM python:3.12-alpine3.24
 
+# Apply security updates published since the base image was built.
+RUN apk --no-cache upgrade
+
 # Disable Python bytecode files, stream logs immediately, and set Gunicorn defaults.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

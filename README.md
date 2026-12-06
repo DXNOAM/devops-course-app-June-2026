@@ -69,7 +69,8 @@ The pipeline checks the image before publishing it and uses its build tag in the
 
 1. Checks out the repository.
 2. Runs a Trivy filesystem scan in parallel with building the image. Docker
-   checks for a newer base image with `--pull` before each build.
+   checks for a newer base image with `--pull` and uses `--no-cache` so the
+   Dockerfile applies current Alpine package updates on each build.
 3. Scans the built image from `image.tar`.
 4. Starts a temporary container from the build-number image and polls the
    Dockerfile health check against `/health` up to 30 times within a one-minute
@@ -79,9 +80,11 @@ The pipeline checks the image before publishing it and uses its build tag in the
 5. Pushes the build-number tag and `latest` to Docker Hub.
 6. Renders `flask-aws-monitor.yaml` using the same build-number tag.
 7. For non-PR builds of the application's `main` branch, commits and pushes
-   the manifest to `systems/team-a/qa/app1.yaml` on
+   the manifest to `systems/team-a/qa/flask-aws-monitor.yaml` on
    `DXNOAM/gitops:main`. Jenkins skips the commit if QA already has a newer
-   build or the rendered manifest matches the published file.
+   build or the rendered manifest matches the published file. If a push fails
+   and GitOps `main` has advanced, Jenkins rechecks the latest manifest
+   before retrying. It makes up to three push attempts.
 
 The Docker Hub stage can publish both image tags from any branch. The `main`
 branch and pull request checks apply to the GitOps publication stage.
@@ -111,6 +114,8 @@ channel and use **Test Connection** to verify the Jenkins configuration.
 On completion or failure, the pipeline sends the build result and a link to
 the Jenkins run through `slackSend`. Jenkins handles interrupted runs directly.
 Slack delivery errors appear in the Jenkins log and leave the build result intact.
+If Jenkins reports `No such DSL method 'slackSend'`, check that the Slack
+Notification plugin is installed and enabled on the controller.
 
 ### Connect Argo CD to the QA manifest
 
@@ -118,10 +123,10 @@ Install Argo CD with its ApplicationSet controller in the `argocd` namespace
 and grant it read access to the GitOps repository. The `default` AppProject
 must allow that source and the `team-a` destination namespace.
 Make sure a successful non-PR Jenkins build of `main` has published
-`systems/team-a/qa/app1.yaml` to `DXNOAM/gitops:main`.
+`systems/team-a/qa/flask-aws-monitor.yaml` to `DXNOAM/gitops:main`.
 
 The [GitOps ApplicationSet](https://github.com/DXNOAM/gitops/blob/main/applicationsets/qa-applicationset.yaml)
-defines that path as the source for `team-a-qa-app1`. If Argo CD manages
+defines that path as the source for `team-a-qa-flask-aws-monitor`. If Argo CD manages
 the ApplicationSet through a parent Application, sync that parent. For a
 direct installation, select the QA cluster context and apply the ApplicationSet
 from the root of the GitOps checkout.
@@ -136,7 +141,7 @@ on demand. Verify that the Application is `Synced` and `Healthy`, then compare
 the deployed image with the build tag Jenkins published to GitOps.
 
 ```bash
-kubectl -n argocd get application team-a-qa-app1
+kubectl -n argocd get application team-a-qa-flask-aws-monitor
 kubectl -n team-a get deployment flask-aws-monitor -o 'custom-columns=IMAGE:.spec.template.spec.containers[0].image'
 ```
 
@@ -166,7 +171,7 @@ Build and tag the image locally, then run the container with port `5001`
 published on the host. Docker removes the stopped container because of `--rm`.
 
 ```bash
-docker build --pull -t flask-aws-monitor:local .
+docker build --pull --no-cache -t flask-aws-monitor:local .
 docker run --rm -p 5001:5001 flask-aws-monitor:local
 ```
 
