@@ -125,6 +125,10 @@ must allow that source and the `team-a` destination namespace.
 Make sure a successful non-PR Jenkins build of `main` has published
 `systems/team-a/qa/flask-aws-monitor.yaml` to `DXNOAM/gitops:main`.
 
+The Jenkins-rendered manifest includes an Ingress for `flask-monitor.local`
+with class `nginx`. To route HTTP traffic through it, the QA cluster needs an
+Ingress controller that serves the `nginx` IngressClass.
+
 The [GitOps ApplicationSet](https://github.com/DXNOAM/gitops/blob/main/applicationsets/qa-applicationset.yaml)
 defines that path as the source for `team-a-qa-flask-aws-monitor`. If Argo CD manages
 the ApplicationSet through a parent Application, sync that parent. For a
@@ -361,7 +365,7 @@ minikube tunnel --cleanup --alsologtostderr -v=4
 Keep the tunnel running while using the external address.
 [Minikube access guide](https://minikube.sigs.k8s.io/docs/handbook/accessing/)
 
-### 7. Optional: expose the application with Ingress
+### 7. Access the application through Traefik (optional)
 
 On Minikube 1.39 or later, enable the Traefik add-on and confirm that the
 `traefik` IngressClass is available. If you already use the legacy `ingress`
@@ -375,7 +379,9 @@ minikube addons enable traefik
 kubectl get ingressclass traefik
 ```
 
-Enable the chart's Ingress with the Traefik class and keep the other release values.
+The chart creates an Ingress by default with class `nginx`. Set the class to
+`traefik` for Minikube and keep the other release values. The explicit
+`ingress.enabled=true` also enables Ingress on releases that saved `false`.
 
 ```bash
 helm upgrade flask-monitor ./chart --reuse-values --set ingress.enabled=true --set-string ingress.class_name=traefik
@@ -412,7 +418,7 @@ The table shows the default values and which part of the release they control.
 | `pod.target_port` | `5001` | Container port and `PORT` environment variable |
 | `config.gunicorn_workers` | `2` | Gunicorn worker processes |
 | `config.gunicorn_threads` | `4` | Threads per worker |
-| `ingress.enabled` | `false` | Whether to create an Ingress |
+| `ingress.enabled` | `true` | Whether to create an Ingress |
 | `ingress.class_name` | `nginx` | Class provided by the installed Ingress controller. The Minikube example sets `traefik`. |
 | `ingress.host` | `flask-monitor.local` | Ingress hostname |
 
